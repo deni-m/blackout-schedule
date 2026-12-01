@@ -153,7 +153,8 @@
       align-items: center;
       gap: 8px;
       min-width: 0;
-      max-width: 620px;
+      max-width: min(100%, 720px);
+      row-gap: 6px;
       margin: 0;
       padding: 8px 12px 10px;
       border: 1px solid rgba(148, 163, 184, 0.5);
@@ -163,14 +164,34 @@
     .history-controls legend { padding: 0 5px; font-size: 12px; font-weight: 700; color: var(--text-muted); }
     .history-date { display: flex; align-items: center; gap: 8px; }
     .history-controls label::before { content: none; }
-    .history-shortcuts { display: flex; gap: 4px; }
+    .history-shortcuts {
+      display: inline-flex; gap: 2px; padding: 3px;
+      background: rgba(226, 232, 240, 0.7);
+      border: 1px solid rgba(148, 163, 184, 0.4);
+      border-radius: 999px;
+    }
+    .history-shortcuts .view-btn { min-height: 34px; padding: 4px 12px; }
     .history-shortcuts .view-btn { white-space: nowrap; }
+    .view-btn.history-compare-btn {
+      white-space: nowrap;
+      min-height: 36px;
+      padding: 4px 14px 4px 12px;
+      margin-left: 4px;
+      border: 1.5px solid var(--accent);
+      color: var(--accent);
+      background: #fff;
+      display: inline-flex; align-items: center; gap: 6px;
+    }
+    .view-btn.history-compare-btn::before { content: "⇄"; font-size: 15px; line-height: 1; }
+    .view-btn.history-compare-btn:hover { background: rgba(29, 78, 216, 0.08); }
+    .view-btn.history-compare-btn.is-active, .view-btn.history-compare-btn.is-active:hover { background: var(--accent); color: #fff; }
     .history-controls #history-status { flex: 1 1 100%; font-size: 12px; line-height: 1.4; }
     @media (max-width: 768px) {
       .history-controls { width: 100%; padding: 6px 8px 8px; gap: 6px; }
       .history-date, .history-shortcuts { width: 100%; }
       .history-date input { flex: 1; min-width: 0; }
       .history-shortcuts .view-btn { flex: 1; padding: 6px 8px; }
+      .view-btn.history-compare-btn { width: 100%; margin-left: 0; justify-content: center; }
     }
     #history-status { flex-basis: 100%; color: var(--text-muted); font-size: 13px; }
 
@@ -750,10 +771,11 @@
     <label for="location">Location:&nbsp;</label>
     <select id="location">
       <optgroup label="Ukraine">
+        <option value="Kyiv" selected>Kyiv</option>
         <option value="Bukovel">Bukovel</option>
         <option value="Dragobrat">Dragobrat</option>
         <option value="Kamianets-Podilskyi">Kamianets-Podilskyi</option>
-        <option value="Kyiv" selected>Kyiv</option>
+        <option value="Lviv">Lviv</option>
         <option value="Odesa">Odesa</option>
         <option value="Voznesensk">Voznesensk</option>
         <option value="Yasinia">Yasinia</option>
@@ -802,6 +824,7 @@
         <button type="button" class="view-btn" data-history-years="1" aria-pressed="false">Рік</button>
         <button type="button" class="view-btn is-active" id="history-forecast" aria-pressed="true">Сьогодні</button>
       </div>
+      <button type="button" class="view-btn history-compare-btn" id="history-compare" aria-pressed="false" title="Показати ті самі 16 днів за кілька років на одному графіку">Порівняти роки</button>
       <span id="history-status" role="status" aria-live="polite"></span>
     </fieldset>
     <h2 id="chart-title">Kyiv 16-Day Weather Forecast (GFS)</h2>
@@ -824,6 +847,7 @@
     const locations = {
       Kyiv: { lat: 50.4328, lon: 30.46875 },
       "Kamianets-Podilskyi": { lat: 48.683787, lon: 26.580789 },
+      Lviv: { lat: 49.8397, lon: 24.0297 },
       Yasinia: { lat: 48.2742, lon: 24.3686 },
       Dragobrat: { lat: 48.1826, lon: 24.3811 },
       Bukovel: { lat: 48.3557, lon: 24.4193 },
@@ -860,6 +884,7 @@
     historyStatus.textContent = `Оберіть початок 16 днів історії (до ${historyStart.max}). Архів ERA5 оновлюється із затримкою близько 5 днів.`;
 
     let chart; // Store chart instance
+    let chartIsComparison = false;
     let currentView = "temperature";
     let currentLocation = "Kyiv";
     let hasMarineData = false;
@@ -906,7 +931,7 @@
     }
 
     function applyResponsiveChartOptions() {
-      if (!chart) return;
+      if (!chart || chartIsComparison) return;
       const mobile = isMobileViewport();
 
       chart.options.plugins.legend.display = !mobile;
@@ -948,6 +973,7 @@
     async function fetchWeather(locationName) {
       currentLocation = locationName;
       const version = ++requestVersion;
+      chartIsComparison = false;
       const start = historyStart.value;
       const isHistory = Boolean(start);
       const end = isHistory ? shiftDate(start, 15) : null;
@@ -1928,6 +1954,7 @@
 
     function applyView(view) {
       currentView = view;
+      if (chartIsComparison) { renderComparisonChart(); return; }
       if (!chart) return;
 
       chart.data.datasets.forEach((dataset) => {
@@ -1944,10 +1971,268 @@
       chart.update();
     }
 
+    // ---- Year comparison: the same 16-day window over several years on one chart ----
+    const COMPARE_YEARS = 5; // anchor year + 5 previous years
+    const COMPARE_COLORS = ['#dc2626', '#2563eb', '#16a34a', '#9333ea', '#ea580c', '#0891b2'];
+    const COMPARE_METRICS = {
+      temperature: { field: 'temperature_2m', title: 'Температура, °C (погодинно)', unit: '°C' },
+      clouds: { field: 'cloud_cover', title: 'Хмарність, % (середня за добу)', unit: '%', daily: 'mean' },
+      wind: { field: 'wind_speed_10m', title: 'Вітер, м/с (максимум за добу)', unit: ' м/с', daily: 'max' }
+    };
+    let compareMode = false;
+    let compareCache = null;
+
+    function shiftYears(key, years) {
+      const year = Number(key.slice(0, 4)) + years;
+      const shifted = `${year}${key.slice(4)}`;
+      return dateKey(new Date(`${shifted}T12:00:00Z`)) === shifted ? shifted : `${year}-02-28`;
+    }
+    const shortDate = key => `${key.slice(8, 10)}.${key.slice(5, 7)}`;
+
+    async function fetchComparison(locationName) {
+      currentLocation = locationName;
+      const version = ++requestVersion;
+      const anchor = historyStart.value || todayKey();
+      const usesForecast = !historyStart.value;
+      if (!usesForecast && (!historyStart.checkValidity() || anchor > historyStart.max)) {
+        historyStatus.textContent = `Оберіть дату від 1940-01-01 до ${historyStart.max}, щоб отримати всі 16 днів.`;
+        return;
+      }
+      clearCloudStrip('long-cloud-chart');
+      historyStatus.textContent = 'Завантаження порівняння років…';
+      if (chart) { chart.destroy(); chart = null; }
+      chartIsComparison = true;
+      compareCache = null;
+      const loc = locations[locationName];
+      const vars = 'temperature_2m,cloud_cover,wind_speed_10m';
+      const common = `latitude=${loc.lat}&longitude=${loc.lon}&hourly=${vars}&wind_speed_unit=ms&timezone=auto`;
+      const offsets = [];
+      for (let i = 0; i <= COMPARE_YEARS; i++) if (Number(anchor.slice(0, 4)) - i >= 1940) offsets.push(i);
+
+      const results = await Promise.allSettled(offsets.map(async offset => {
+        const start = shiftYears(anchor, -offset);
+        const year = start.slice(0, 4);
+        if (offset === 0 && usesForecast) {
+          const data = await fetchJson(`https://api.open-meteo.com/v1/gfs?${common}&forecast_days=16`, 'GFS forecast');
+          return { year, label: `${year} (прогноз)`, hourly: data.hourly, forecast: true };
+        }
+        const data = await fetchJson(`https://archive-api.open-meteo.com/v1/archive?${common}&start_date=${start}&end_date=${shiftDate(start, 15)}&models=era5`, `ERA5 ${year}`);
+        return { year, label: year, hourly: data.hourly, forecast: false };
+      }));
+      if (version !== requestVersion) return;
+      const series = results.filter(r => r.status === 'fulfilled').map(r => r.value);
+      const failed = results.filter(r => r.status === 'rejected');
+      failed.forEach(r => console.warn('Comparison year failed:', r.reason));
+      if (!series.length) throw failed[0]?.reason || new Error('No data');
+
+      compareCache = { locationName, anchor, usesForecast, series, failedCount: failed.length };
+      renderComparisonChart();
+    }
+
+    function renderComparisonChart() {
+      if (!compareCache) return;
+      const { locationName, anchor, usesForecast, series, failedCount } = compareCache;
+      if (chart) { chart.destroy(); chart = null; }
+      const mobile = isMobileViewport();
+      const metricKey = COMPARE_METRICS[currentView] ? currentView : 'temperature';
+      const metric = COMPARE_METRICS[metricKey];
+
+      const pointsFor = s => {
+        const values = s.hourly[metric.field] || [];
+        const times = s.hourly.time || [];
+        if (!metric.daily) {
+          return values.slice(0, 16 * 24).map((y, i) => ({ x: i / 24 - 0.5, y, t: times[i] }));
+        }
+        const out = [];
+        for (let d = 0; d < 16; d++) {
+          const day = values.slice(d * 24, d * 24 + 24).filter(Number.isFinite);
+          if (!day.length) continue;
+          const y = metric.daily === 'max' ? Math.max(...day) : day.reduce((a, b) => a + b, 0) / day.length;
+          out.push({ x: d, y: Math.round(y * 10) / 10, t: times[d * 24]?.slice(0, 10) });
+        }
+        return out;
+      };
+
+      const datasets = series.map((s, i) => {
+        const color = COMPARE_COLORS[i % COMPARE_COLORS.length];
+        const isAnchor = s.year === anchor.slice(0, 4);
+        return {
+          type: 'line',
+          label: s.label,
+          yearLabel: s.year,
+          data: pointsFor(s),
+          borderColor: color,
+          backgroundColor: color,
+          borderWidth: isAnchor ? 3 : 1.8,
+          borderDash: s.forecast ? [6, 4] : [],
+          pointRadius: metric.daily ? 3 : 0,
+          pointHoverRadius: 4,
+          tension: metric.daily ? 0.25 : 0.35,
+          spanGaps: false,
+          parsing: false,
+          order: isAnchor ? 0 : 1
+        };
+      });
+
+      // Year name drawn at the right end of every visible line.
+      const yearLabelPlugin = {
+        id: 'compareYearLabels',
+        afterDatasetsDraw(c) {
+          const { ctx, chartArea } = c;
+          const labels = [];
+          c.data.datasets.forEach((ds, i) => {
+            if (!c.isDatasetVisible(i)) return;
+            const last = [...c.getDatasetMeta(i).data].reverse().find(el => el && !el.skip && Number.isFinite(el.y));
+            if (last) labels.push({ y: last.y, text: ds.yearLabel, color: ds.borderColor });
+          });
+          labels.sort((a, b) => a.y - b.y);
+          const gap = mobile ? 12 : 14;
+          for (let i = 1; i < labels.length; i++) {
+            if (labels[i].y - labels[i - 1].y < gap) labels[i].y = labels[i - 1].y + gap;
+          }
+          ctx.save();
+          ctx.font = `bold ${mobile ? 10 : 12}px Arial`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          labels.forEach(l => { ctx.fillStyle = l.color; ctx.fillText(l.text, chartArea.right + 6, l.y); });
+          ctx.restore();
+        }
+      };
+
+      // On hover: vertical guide + "year: value" pill next to each hovered point.
+      const hoverLabelPlugin = {
+        id: 'compareHoverLabels',
+        afterDatasetsDraw(c) {
+          const active = c.getActiveElements();
+          if (!active.length) return;
+          const { ctx, chartArea } = c;
+          const x = active[0].element.x;
+          const raw = c.data.datasets[active[0].datasetIndex].data[active[0].index];
+          const t = raw?.t;
+          const fontSize = mobile ? 10 : 12;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(71, 85, 105, 0.45)';
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath(); ctx.moveTo(x, chartArea.top); ctx.lineTo(x, chartArea.bottom); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = `bold ${fontSize}px Arial`;
+          ctx.textBaseline = 'middle';
+
+          const pill = (text, cx, cy, bg, align) => {
+            const w = ctx.measureText(text).width + 10;
+            const h = fontSize + 8;
+            const left = align === 'right' ? cx - w : align === 'center' ? cx - w / 2 : cx;
+            ctx.fillStyle = bg;
+            ctx.beginPath();
+            ctx.roundRect ? ctx.roundRect(left, cy - h / 2, w, h, 4) : ctx.rect(left, cy - h / 2, w, h);
+            ctx.fill();
+            ctx.fillStyle = '#fff';
+            ctx.textAlign = 'left';
+            ctx.fillText(text, left + 5, cy);
+          };
+
+          if (t) {
+            const timeText = t.length > 10 ? `${shortDate(t)} ${t.slice(11, 16)}` : shortDate(t);
+            pill(timeText, x, chartArea.top + fontSize, 'rgba(30, 41, 59, 0.85)', 'center');
+          }
+
+          const labels = active
+            .filter(a => Number.isFinite(a.element.y) && c.isDatasetVisible(a.datasetIndex))
+            .map(a => {
+              const ds = c.data.datasets[a.datasetIndex];
+              const v = ds.data[a.index]?.y;
+              return { y: a.element.y, text: `${ds.yearLabel}: ${Number(v).toFixed(1)}${metric.unit}`, color: ds.borderColor };
+            })
+            .sort((a, b) => a.y - b.y);
+          const gap = fontSize + 10;
+          for (let i = 1; i < labels.length; i++) {
+            if (labels[i].y - labels[i - 1].y < gap) labels[i].y = labels[i - 1].y + gap;
+          }
+          const overflow = labels.length ? labels[labels.length - 1].y - (chartArea.bottom - gap / 2) : 0;
+          if (overflow > 0) labels.forEach(l => { l.y -= overflow; });
+          const widest = Math.max(0, ...labels.map(l => ctx.measureText(l.text).width + 10));
+          const toLeft = x + 10 + widest > chartArea.right;
+          labels.forEach(l => pill(l.text, toLeft ? x - 10 : x + 10, l.y, l.color, toLeft ? 'right' : 'left'));
+          ctx.restore();
+        }
+      };
+
+      const dayGridPlugin = {
+        id: 'compareDayGrid',
+        beforeDatasetsDraw(c) {
+          const { ctx, chartArea, scales: { x } } = c;
+          ctx.save();
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)';
+          ctx.lineWidth = 1;
+          for (let d = 0; d <= 16; d++) {
+            const px = x.getPixelForValue(d - 0.5);
+            ctx.beginPath(); ctx.moveTo(px, chartArea.top); ctx.lineTo(px, chartArea.bottom); ctx.stroke();
+          }
+          ctx.restore();
+        }
+      };
+
+      chart = new Chart(document.getElementById('forecastChart').getContext('2d'), {
+        type: 'line',
+        data: { datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          layout: { padding: { left: 12, right: mobile ? 34 : 44 } },
+          interaction: { mode: 'index', intersect: false },
+          plugins: {
+            legend: {
+              display: true,
+              position: 'top',
+              labels: { font: { size: mobile ? 10 : 12 }, boxWidth: mobile ? 16 : 30, padding: mobile ? 6 : 10 }
+            },
+            tooltip: { enabled: false }
+          },
+          scales: {
+            x: {
+              type: 'linear',
+              min: -0.5,
+              max: 15.5,
+              afterBuildTicks: axis => { axis.ticks = Array.from({ length: 16 }, (_, i) => ({ value: i })); },
+              ticks: {
+                autoSkip: false,
+                maxRotation: 0,
+                font: { size: mobile ? 10 : 12 },
+                callback: value => shortDate(shiftDate(anchor, value))
+              },
+              grid: { display: false }
+            },
+            y: {
+              title: { display: !mobile, text: metric.title },
+              ...(metricKey === 'clouds' ? { min: 0, max: 100 } : {}),
+              ...(metricKey === 'wind' ? { beginAtZero: true } : {}),
+              ticks: { font: { size: mobile ? 10 : 12 } },
+              grid: {
+                color: ctx => (metricKey === 'temperature' && ctx.tick.value === 0) ? '#007BFF' : Chart.defaults.borderColor,
+                lineWidth: ctx => (metricKey === 'temperature' && ctx.tick.value === 0) ? 2 : 1
+              }
+            }
+          }
+        },
+        plugins: [dayGridPlugin, yearLabelPlugin, hoverLabelPlugin]
+      });
+
+      const years = series.map(s => s.year);
+      document.getElementById('chart-title').textContent =
+        `${locationName} — ${shortDate(anchor)}–${shortDate(shiftDate(anchor, 15))}: порівняння ${years[years.length - 1]}–${years[0]}`;
+      historyStatus.textContent = [
+        usesForecast ? 'Поточний рік — прогноз GFS (пунктир), попередні роки — архів ERA5.' : 'Усі роки — архів ERA5.',
+        currentView === 'moon' ? 'Для порівняння показано температуру.' : '',
+        failedCount ? `Не вдалося завантажити років: ${failedCount}.` : '',
+        'Натисніть рік у легенді, щоб сховати чи показати його.'
+      ].filter(Boolean).join(' ');
+    }
+
     async function reloadWeather(locationName = currentLocation) {
       updateHistoryShortcuts();
       const expectedVersion = requestVersion + 1;
-      try { await fetchWeather(locationName); }
+      try { await (compareMode ? fetchComparison(locationName) : fetchWeather(locationName)); }
       catch (error) {
         if (requestVersion !== expectedVersion) return;
         showLongForecastError(error);
@@ -1956,30 +2241,36 @@
     }
     historyStart.addEventListener('change', () => reloadWeather());
     function historyDateYearsAgo(years) {
-      const today = todayKey();
-      const year = Number(today.slice(0, 4)) - years;
-      let previous = `${year}${today.slice(4)}`;
-      if (dateKey(new Date(`${previous}T12:00:00Z`)) !== previous) previous = `${year}-02-28`;
-      return previous;
+      return shiftYears(todayKey(), -years);
     }
     function updateHistoryShortcuts() {
       document.querySelectorAll('[data-history-years]').forEach(button => {
-        const active = historyStart.value === historyDateYearsAgo(Number(button.dataset.historyYears));
+        const active = !compareMode && historyStart.value === historyDateYearsAgo(Number(button.dataset.historyYears));
         button.classList.toggle('is-active', active);
         button.setAttribute('aria-pressed', String(active));
       });
       const todayButton = document.getElementById('history-forecast');
-      todayButton.classList.toggle('is-active', !historyStart.value);
-      todayButton.setAttribute('aria-pressed', String(!historyStart.value));
+      const todayActive = !compareMode && !historyStart.value;
+      todayButton.classList.toggle('is-active', todayActive);
+      todayButton.setAttribute('aria-pressed', String(todayActive));
+      const compareButton = document.getElementById('history-compare');
+      compareButton.classList.toggle('is-active', compareMode);
+      compareButton.setAttribute('aria-pressed', String(compareMode));
     }
     document.querySelectorAll('[data-history-years]').forEach(button => {
       button.addEventListener('click', () => {
+        compareMode = false;
         historyStart.value = historyDateYearsAgo(Number(button.dataset.historyYears));
         reloadWeather();
       });
     });
     document.getElementById('history-forecast').addEventListener('click', () => {
+      compareMode = false;
       historyStart.value = '';
+      reloadWeather();
+    });
+    document.getElementById('history-compare').addEventListener('click', () => {
+      compareMode = !compareMode;
       reloadWeather();
     });
     reloadWeather("Kyiv"); // Initial load
@@ -2015,10 +2306,11 @@
     <label for="short-location">Location:&nbsp;</label>
     <select id="short-location">
       <optgroup label="Ukraine">
+        <option value="Kyiv" selected>Kyiv</option>
         <option value="Bukovel">Bukovel</option>
         <option value="Dragobrat">Dragobrat</option>
         <option value="Kamianets-Podilskyi">Kamianets-Podilskyi</option>
-        <option value="Kyiv" selected>Kyiv</option>
+        <option value="Lviv">Lviv</option>
         <option value="Odesa">Odesa</option>
         <option value="Voznesensk">Voznesensk</option>
         <option value="Yasinia">Yasinia</option>
@@ -2086,6 +2378,7 @@
     const locations = {
       Kyiv: { lat: 50.4328, lon: 30.46875, model: 'icon_eu', modelLabel: 'ICON-EU (7km) — best available for Ukraine' },
       "Kamianets-Podilskyi": { lat: 48.683787, lon: 26.580789, model: 'icon_eu', modelLabel: 'ICON-EU (7km)' },
+      Lviv: { lat: 49.8397, lon: 24.0297, model: 'icon_eu', modelLabel: 'ICON-EU (7km)' },
       Yasinia: { lat: 48.2742, lon: 24.3686, model: 'icon_eu', modelLabel: 'ICON-EU (7km)' },
       Dragobrat: { lat: 48.1826, lon: 24.3811, model: 'icon_eu', modelLabel: 'ICON-EU (7km)' },
       Bukovel: { lat: 48.3557, lon: 24.4193, model: 'icon_eu', modelLabel: 'ICON-EU (7km)' },
