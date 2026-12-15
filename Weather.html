@@ -551,6 +551,35 @@
     @media (max-width: 480px) {
       #long-forecast .main-chart-inner, #long-forecast .cloud-chart-inner { min-width: 680px; }
     }
+    /* Daylight view of the long page */
+    .forecast-page.is-daylight { height: auto; min-height: 100dvh; }
+    .forecast-page:not(.is-daylight) :is(.daylight-title, .daylight-panel),
+    .is-daylight :is(#chart-title, #chart-container, .cloud-panel, .history-controls) { display: none; }
+    .daylight-panel {
+      margin: 0 18px; padding: 12px 16px;
+      background: var(--panel-strong);
+      border: 1px solid var(--panel-border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-soft);
+    }
+    .daylight-stats { display: flex; flex-wrap: wrap; gap: 10px 32px; }
+    .daylight-stats dt { font-size: 12px; font-weight: 600; color: var(--text-muted); }
+    .daylight-stats dd { margin: 2px 0 0; font-size: 18px; font-weight: 700; }
+    .daylight-chart { position: relative; flex: 1 0 400px; }
+    .daylight-chart > div { position: absolute; inset: 12px; }
+    .daylight-table summary { cursor: pointer; font-size: 14px; font-weight: 600; }
+    .daylight-table-scroll { overflow-x: auto; }
+    .daylight-table table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+    .daylight-table th, .daylight-table td { padding: 6px 10px; text-align: left; white-space: nowrap; border-top: 1px solid rgba(148, 163, 184, 0.3); }
+    @media (max-width: 768px) {
+      .daylight-panel { margin: 0 10px; padding: 10px; }
+      .daylight-stats { gap: 8px 20px; }
+      .daylight-stats dd { font-size: 16px; }
+      .daylight-chart > div { inset: 8px; }
+      .daylight-table th, .daylight-table td { padding: 6px 4px; font-size: 12px; }
+      #long-forecast .view-toggle { gap: 2px; }
+      #long-forecast .view-toggle .view-btn { padding: 6px; }
+    }
   </style>
 </head>
 
@@ -811,6 +840,7 @@
       <button type="button" class="view-btn" data-view="clouds">Clouds</button>
       <button type="button" class="view-btn" data-view="wind">Wind</button>
       <button type="button" class="view-btn" data-view="moon">Moon</button>
+      <button type="button" class="view-btn" data-view="daylight">Daylight</button>
     </div>
     <fieldset class="history-controls">
       <legend>Історія погоди</legend>
@@ -828,6 +858,7 @@
       <span id="history-status" role="status" aria-live="polite"></span>
     </fieldset>
     <h2 id="chart-title">Kyiv 16-Day Weather Forecast (GFS)</h2>
+    <h2 id="daylight-title" class="daylight-title"></h2>
   </div>
 
   <div id="chart-container">
@@ -839,6 +870,19 @@
       <div class="cloud-chart-inner"><canvas id="long-cloud-chart" role="img" aria-label="Погодинне покриття неба хмарами від 0 до 100 відсотків"></canvas></div>
     </div>
   </section>
+  <dl id="daylight-stats" class="daylight-panel daylight-stats"></dl>
+  <div class="daylight-panel daylight-chart">
+    <div><canvas id="daylight-chart" role="img" aria-label="Тривалість дня і ночі протягом року з позначкою сьогоднішньої дати"></canvas></div>
+  </div>
+  <details class="daylight-panel daylight-table">
+    <summary>Таблиця за місяцями</summary>
+    <div class="daylight-table-scroll">
+      <table>
+        <thead><tr><th scope="col">Дата</th><th scope="col">Схід</th><th scope="col">Захід</th><th scope="col">День</th><th scope="col">Ніч</th></tr></thead>
+        <tbody id="daylight-rows"></tbody>
+      </table>
+    </div>
+  </details>
 
   </section>
 
@@ -865,6 +909,8 @@
 	  Budapest: { lat: 47.4979, lon: 19.0402 },
 	  "CalaD'Or": { lat: 39.3667, lon: 3.2333, marine: true }
     };
+
+    window.forecastLocations = locations; // Shared with the Daylight view
 
     const historyStart = document.getElementById("history-start");
     const historyStatus = document.getElementById("history-status");
@@ -2283,7 +2329,10 @@
       button.addEventListener("click", () => {
         const view = button.dataset.view;
         setActiveViewButton(view);
-        applyView(view);
+        const showDaylight = view === "daylight";
+        document.getElementById("long-forecast").classList.toggle("is-daylight", showDaylight);
+        if (showDaylight) window.showDaylight();
+        else applyView(view);
       });
     });
 
@@ -2845,17 +2894,284 @@
     };
   </script>
 
+  <script>
+    (function initDaylight() {
+      const DAY_MS = 86400000;
+      const RAD = Math.PI / 180;
+      const page = document.getElementById('long-forecast');
+      const select = document.getElementById('location');
+      let chart;
+      let renderedDay = '';
+
+      // All non-Ukrainian locations in the list share Central European time.
+      function selectedTimezone() {
+        return select.selectedOptions[0].parentElement.label === 'Ukraine' ? 'Europe/Kyiv' : 'Europe/Rome';
+      }
+
+      function localDay(timezone) {
+        return new Intl.DateTimeFormat('sv-SE', { timeZone: timezone }).format(new Date());
+      }
+
+      // NOAA solar equations. Sunrise/sunset = upper limb at the horizon with refraction (-0.833°).
+      function sunTimes(noonUtc, lat, lon) {
+        const t = (noonUtc / DAY_MS + 2440587.5 - 2451545) / 36525;
+        const meanLon = (280.46646 + t * (36000.76983 + t * 0.0003032)) % 360;
+        const anomaly = (357.52911 + t * (35999.05029 - 0.0001537 * t)) * RAD;
+        const ecc = 0.016708634 - t * (0.000042037 + 0.0000001267 * t);
+        const center = Math.sin(anomaly) * (1.914602 - t * 0.004817)
+          + Math.sin(2 * anomaly) * 0.019993 + Math.sin(3 * anomaly) * 0.000289;
+        const omega = (125.04 - 1934.136 * t) * RAD;
+        const sunLon = (meanLon + center - 0.00569 - 0.00478 * Math.sin(omega)) * RAD;
+        const tilt = (23.439291 - 0.0130042 * t + 0.00256 * Math.cos(omega)) * RAD;
+        const decl = Math.asin(Math.sin(tilt) * Math.sin(sunLon));
+        const y = Math.tan(tilt / 2) ** 2;
+        const l = meanLon * RAD;
+        const equation = 4 / RAD * (y * Math.sin(2 * l) - 2 * ecc * Math.sin(anomaly)
+          + 4 * ecc * y * Math.sin(anomaly) * Math.cos(2 * l)
+          - 0.5 * y * y * Math.sin(4 * l) - 1.25 * ecc * ecc * Math.sin(2 * anomaly));
+        const hourAngle = Math.acos(Math.cos(90.833 * RAD) / (Math.cos(lat * RAD) * Math.cos(decl))
+          - Math.tan(lat * RAD) * Math.tan(decl)) / RAD;
+        const solarNoon = noonUtc - (4 * lon + equation) * 60000;
+        return {
+          date: noonUtc,
+          sunrise: solarNoon - hourAngle * 240000,
+          sunset: solarNoon + hourAngle * 240000,
+          hours: hourAngle / 7.5
+        };
+      }
+
+      const formatDate = (ms, month = 'long') => new Intl.DateTimeFormat('uk-UA', { timeZone: 'UTC', day: 'numeric', month }).format(ms);
+      const formatTime = (ms, timeZone) => new Intl.DateTimeFormat('uk-UA', { timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(ms);
+      function formatHours(hours) {
+        const minutes = Math.round(hours * 60);
+        return `${Math.floor(minutes / 60)} год ${minutes % 60} хв`;
+      }
+      function formatChange(hours) {
+        const seconds = Math.round(Math.abs(hours) * 3600);
+        if (!seconds) return 'без змін';
+        const parts = [seconds >= 60 && `${Math.floor(seconds / 60)} хв`, seconds % 60 && `${seconds % 60} с`];
+        return `${hours > 0 ? '+' : '−'}${parts.filter(Boolean).join(' ')}`;
+      }
+
+      function drawPill(ctx, text, x, y, area, background, color) {
+        ctx.font = '600 12px Manrope, sans-serif';
+        const width = ctx.measureText(text).width + 16;
+        const left = Math.min(Math.max(x - width / 2, area.left + 2), area.right - width - 2);
+        ctx.fillStyle = background;
+        ctx.beginPath();
+        ctx.roundRect(left, y - 11, width, 22, 11);
+        ctx.fill();
+        ctx.fillStyle = color;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, left + 8, y);
+      }
+
+      // The date on another slope of the yearly curve whose day length is closest to the given one.
+      function findTwin(days, index, longest, shortest) {
+        const turns = [0, ...[longest, shortest].sort((a, b) => a - b), days.length - 1];
+        const { hours } = days[index];
+        for (let s = 0; s < turns.length - 1; s++) {
+          const [from, to] = [turns[s], turns[s + 1]];
+          if (index >= from && index <= to) continue;
+          const ends = [days[from].hours, days[to].hours];
+          if (hours < Math.min(...ends) || hours > Math.max(...ends)) continue;
+          let best = from;
+          for (let i = from; i <= to; i++) {
+            if (Math.abs(days[i].hours - hours) < Math.abs(days[best].hours - hours)) best = i;
+          }
+          if (Math.abs(best - index) > 1) return best;
+        }
+        return null;
+      }
+
+      function makeAnnotations(days, todayIndex, longest, shortest) {
+        return {
+          id: 'daylightAnnotations',
+          afterDatasetsDraw(chart) {
+            const { ctx, chartArea: area, scales: { x, y } } = chart;
+            const hovered = chart.getActiveElements()[0]?.index ?? null;
+            const twin = hovered === null ? null : findTwin(days, hovered, longest, shortest);
+            // White line with dark dashes stays visible on both the day and the night fill.
+            const guide = (x1, y1, x2, y2) => {
+              ctx.beginPath();
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(x2, y2);
+              ctx.lineWidth = 1.5;
+              ctx.setLineDash([]);
+              ctx.strokeStyle = '#fff';
+              ctx.stroke();
+              ctx.setLineDash([5, 5]);
+              ctx.strokeStyle = '#0f172a';
+              ctx.stroke();
+              ctx.setLineDash([]);
+            };
+            const dot = (index, color) => {
+              ctx.beginPath();
+              ctx.arc(x.getPixelForValue(index), y.getPixelForValue(days[index].hours), 5, 0, Math.PI * 2);
+              ctx.fillStyle = color;
+              ctx.fill();
+              ctx.strokeStyle = '#fff';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+            };
+            ctx.save();
+            ctx.font = '700 16px Manrope, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = '#0f172a';
+            ctx.fillText('День', (area.left + area.right) / 2, y.getPixelForValue(3));
+            ctx.fillStyle = '#fff';
+            ctx.fillText('Ніч', (area.left + area.right) / 2, y.getPixelForValue(20));
+
+            if (hovered !== null) {
+              const level = y.getPixelForValue(days[hovered].hours);
+              guide(area.left, level, area.right, level);
+              for (const index of [hovered, twin]) {
+                if (index === null) continue;
+                const position = x.getPixelForValue(index);
+                guide(position, area.top, position, area.bottom);
+              }
+            }
+
+            const todayX = x.getPixelForValue(todayIndex);
+            ctx.strokeStyle = '#dc2626';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(todayX, area.top);
+            ctx.lineTo(todayX, area.bottom);
+            ctx.stroke();
+
+            for (const [index, offset] of [[longest, -20], [shortest, 20]]) {
+              dot(index, '#0f172a');
+              drawPill(ctx, `${formatDate(days[index].date, 'short')}: ${formatHours(days[index].hours)}`,
+                x.getPixelForValue(index), y.getPixelForValue(days[index].hours) + offset, area, 'rgba(255, 255, 255, 0.92)', '#0f172a');
+            }
+            dot(todayIndex, '#dc2626');
+            drawPill(ctx, `Сьогодні, ${formatDate(days[todayIndex].date, 'short')}`, todayX, area.top + 15, area, '#dc2626', '#fff');
+            if (twin !== null) {
+              dot(twin, '#0f172a');
+              drawPill(ctx, `${formatDate(days[twin].date)}: ${formatHours(days[twin].hours)}`,
+                x.getPixelForValue(twin), area.bottom - 17, area, '#0f172a', '#fff');
+            }
+            ctx.restore();
+          }
+        };
+      }
+
+      function render() {
+        const name = select.value;
+        const { lat, lon } = window.forecastLocations[name];
+        const timezone = selectedTimezone();
+        const today = localDay(timezone);
+        renderedDay = today;
+        const year = Number(today.slice(0, 4));
+        const start = Date.UTC(year, 0, 1, 12);
+        const count = Math.round((Date.UTC(year + 1, 0, 1, 12) - start) / DAY_MS);
+        const days = Array.from({ length: count }, (_, i) => sunTimes(start + i * DAY_MS, lat, lon));
+        const todayIndex = Math.round((Date.parse(`${today}T12:00:00Z`) - start) / DAY_MS);
+        const current = days[todayIndex];
+        const yesterday = sunTimes(current.date - DAY_MS, lat, lon);
+        const indexOfBest = better => days.reduce((best, day, i) => better(day.hours, days[best].hours) ? i : best, 0);
+        const longest = indexOfBest((a, b) => a > b);
+        const shortest = indexOfBest((a, b) => a < b);
+
+        document.getElementById('daylight-title').textContent = `${select.selectedOptions[0].text} — тривалість дня і ночі, ${year}`;
+        document.getElementById('daylight-stats').innerHTML = [
+          ['Сьогодні', formatDate(current.date)],
+          ['День', formatHours(current.hours)],
+          ['Ніч', formatHours(24 - current.hours)],
+          ['Схід – захід', `${formatTime(current.sunrise, timezone)} – ${formatTime(current.sunset, timezone)}`],
+          ['День проти вчора', formatChange(current.hours - yesterday.hours)],
+          ['Проти найкоротшого дня', formatChange(current.hours - days[shortest].hours)]
+        ].map(([term, value]) => `<div><dt>${term}</dt><dd>${value}</dd></div>`).join('');
+
+        const months = days.map((_, i) => i).filter(i => new Date(days[i].date).getUTCDate() === 1);
+        document.getElementById('daylight-rows').innerHTML = months.map(i => {
+          const day = days[i];
+          return `<tr><td>${formatDate(day.date)}</td><td>${formatTime(day.sunrise, timezone)}</td><td>${formatTime(day.sunset, timezone)}</td><td>${formatHours(day.hours)}</td><td>${formatHours(24 - day.hours)}</td></tr>`;
+        }).join('');
+
+        chart?.destroy();
+        chart = new Chart(document.getElementById('daylight-chart'), {
+          type: 'line',
+          data: { datasets: [{
+            data: days.map((day, i) => ({ x: i, y: day.hours })),
+            parsing: false,
+            borderColor: '#fff', borderWidth: 2,
+            fill: { target: 'origin', above: '#fcd34d' },
+            pointRadius: 0, pointHoverRadius: 5, pointHoverBackgroundColor: '#0f172a'
+          }, {
+            data: days.map((_, i) => ({ x: i, y: 24 })),
+            parsing: false,
+            borderWidth: 0, fill: { target: 0, above: '#3b4a86' },
+            pointRadius: 0, pointHoverRadius: 0
+          }] },
+          options: {
+            responsive: true, maintainAspectRatio: false, animation: false,
+            interaction: { mode: 'index', axis: 'x', intersect: false },
+            plugins: {
+              legend: { display: false },
+              datalabels: { display: false },
+              tooltip: {
+                displayColors: false,
+                filter: item => item.datasetIndex === 0,
+                callbacks: {
+                  title: items => items.length ? formatDate(days[items[0].dataIndex].date) : '',
+                  label: item => {
+                    const day = days[item.dataIndex];
+                    const twin = findTwin(days, item.dataIndex, longest, shortest);
+                    const lines = [`День: ${formatHours(day.hours)}`, `Ніч: ${formatHours(24 - day.hours)}`,
+                      `Схід: ${formatTime(day.sunrise, timezone)}`, `Захід: ${formatTime(day.sunset, timezone)}`];
+                    if (twin !== null) lines.push(`Такий самий день: ${formatDate(days[twin].date)}`);
+                    return lines;
+                  }
+                }
+              }
+            },
+            scales: {
+              x: {
+                type: 'linear', min: 0, max: count - 1,
+                afterBuildTicks: axis => { axis.ticks = months.map(value => ({ value })); },
+                ticks: {
+                  autoSkip: false, maxRotation: 0, align: 'start', color: '#4b5563',
+                  font: context => ({ size: context.chart.width < 500 ? 9 : 12 }),
+                  callback: value => new Intl.DateTimeFormat('uk-UA', { timeZone: 'UTC', month: 'short' }).format(days[value].date).replace('.', '')
+                },
+                grid: { color: 'rgba(148, 163, 184, 0.3)' }
+              },
+              y: {
+                min: 0, max: 24, border: { display: false },
+                ticks: { stepSize: 4, color: '#4b5563', callback: value => `${value} год` },
+                grid: { color: 'rgba(148, 163, 184, 0.3)' }
+              }
+            }
+          },
+          plugins: [makeAnnotations(days, todayIndex, longest, shortest)]
+        });
+      }
+
+      select.addEventListener('change', () => {
+        if (page.classList.contains('is-daylight')) render();
+      });
+      window.showDaylight = render;
+      // Move the marker when an open page crosses midnight.
+      setInterval(() => {
+        if (chart && localDay(selectedTimezone()) !== renderedDay) render();
+      }, 60000);
+    })();
+  </script>
 
   <script>
     (function initForecastSwitcher() {
       const modeButtons = document.querySelectorAll(".forecast-mode-button");
-      const longForecast = document.getElementById("long-forecast");
-      const shortForecast = document.getElementById("short-forecast");
+      const pages = {
+        long: { element: document.getElementById("long-forecast"), title: "16-Day Weather Forecast" },
+        short: { element: document.getElementById("short-forecast"), title: "Hourly Weather Forecast", onShow: () => window.initShortForecast() }
+      };
 
       function showForecast(mode, updateHash = true) {
-        const showShort = mode === "short";
-        longForecast.hidden = showShort;
-        shortForecast.hidden = !showShort;
+        Object.entries(pages).forEach(([key, page]) => { page.element.hidden = key !== mode; });
 
         modeButtons.forEach((button) => {
           const isActive = button.dataset.forecastMode === mode;
@@ -2864,23 +3180,24 @@
           button.tabIndex = isActive ? 0 : -1;
         });
 
-        document.title = showShort ? "Hourly Weather Forecast" : "16-Day Weather Forecast";
-        if (showShort) window.initShortForecast();
+        document.title = pages[mode].title;
+        pages[mode].onShow?.();
 
-        if (updateHash) {
-          history.replaceState(null, "", showShort ? "#short" : "#long");
-        }
+        if (updateHash) history.replaceState(null, "", `#${mode}`);
+      }
+
+      function modeFromHash() {
+        const mode = location.hash.slice(1);
+        return Object.hasOwn(pages, mode) ? mode : "long";
       }
 
       modeButtons.forEach((button) => {
         button.addEventListener("click", () => showForecast(button.dataset.forecastMode));
       });
 
-      window.addEventListener("hashchange", () => {
-        showForecast(location.hash === "#short" ? "short" : "long", false);
-      });
+      window.addEventListener("hashchange", () => showForecast(modeFromHash(), false));
 
-      showForecast(location.hash === "#short" ? "short" : "long", false);
+      showForecast(modeFromHash(), false);
     })();
   </script>
 
