@@ -193,3 +193,9 @@ Contributions are welcome! Please feel free to submit issues or pull requests.
 ## Credits
 
 Created to help Ukrainian citizens track power outage schedules during difficult times. Stay safe! 🇺🇦
+
+## Оновлення з домашнього комп'ютера
+
+`python update_and_push.py` підтягує `main`, запускає скрипт без відкриття браузера, комітить сторінки й пушить їх. GitHub Pages публікує `main` автоматично.
+
+Запускати треба з комп'ютера, а не з GitHub Actions: антибот Incapsula на сайті ДТЕК блокує сервери GitHub.

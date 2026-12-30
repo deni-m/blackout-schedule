@@ -5,6 +5,7 @@ DTEK Schedule Viewer - Minimalist Multi-Queue Version
 
 import re
 import json
+from html import escape, unescape
 import webbrowser
 import asyncio
 import subprocess
@@ -32,8 +33,10 @@ QUEUE_NAMES = {
     "3.2": "Софіївська Борщагівка - Радісна, 6",
 }
 OUTPUT_FILE = "dtek_schedule.html"
+ALL_GROUPS_FILE = "dtek_schedule_all.html"
 DTEK_URL = "https://dtek-krem.com.ua/ua/shutdowns"
 HEADLESS = True  # Set to False for local testing if Incapsula blocks headless mode
+OPEN_BROWSER = "--no-browser" not in sys.argv
 
 # GitHub Pages configuration
 GITHUB_PAGES_ENABLED = False  # Set to True to enable GitHub Pages push
@@ -1343,6 +1346,58 @@ def generate_all_groups_html(data, update_time, dtek_update_time=None):
     return html
 
 
+def extract_dtek_notice(page_html):
+    blocks = re.findall(r'<div class="m-attention__text">(.*?)</div>', page_html, re.DOTALL)
+    paragraphs = []
+    for block in blocks:
+        text = html_to_text(block)
+        if 'відключен' in text.lower():
+            paragraphs += [line.strip() for line in text.split('\n') if line.strip()]
+    return paragraphs
+
+
+def html_to_text(fragment):
+    with_line_breaks = re.sub(r'<br\s*/?>|</p>', '\n', fragment)
+    return unescape(re.sub(r'<[^>]+>', '', with_line_breaks))
+
+
+def generate_notice_html(paragraphs, update_time):
+    notice = '\n'.join(f'        <p>{escape(paragraph)}</p>' for paragraph in paragraphs)
+    return f'''<!DOCTYPE html>
+<html lang="uk">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="refresh" content="300">
+    <title>DTEK Графік</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='0.9em' font-size='90'>⚡</text></svg>">
+    <style>
+        body {{ font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; background: #f5f5f5; color: #333; padding: 10px; }}
+        main {{ max-width: 700px; margin: 0 auto; background: white; border-radius: 8px; border-top: 6px solid #f44336; padding: 20px; line-height: 1.5; }}
+        h1 {{ font-size: 1.3em; }}
+        small {{ color: #888; }}
+        @media (prefers-color-scheme: dark) {{
+            body {{ background: #121212; color: #e0e0e0; }}
+            main {{ background: #1e1e1e; }}
+        }}
+    </style>
+</head>
+<body>
+    <main>
+        <h1>⚡ ДТЕК повідомляє</h1>
+{notice}
+        <small>Перевірено: {update_time}</small>
+    </main>
+</body>
+</html>'''
+
+
+def save_notice_pages(paragraphs):
+    update_time = datetime.now(ZoneInfo('Europe/Kyiv')).strftime('%d.%m.%Y %H:%M')
+    page = generate_notice_html(paragraphs, update_time)
+    return all([save_and_open_html(page, filename) for filename in (OUTPUT_FILE, ALL_GROUPS_FILE)])
+
+
 def save_and_open_html(html, filename):
     """Зберегти HTML і відкрити в браузері"""
     try:
@@ -1358,7 +1413,8 @@ def save_and_open_html(html, filename):
         print(f"   Розмір файлу: {len(html)} символів")
 
         try:
-            webbrowser.open(f'file://{output_path}')
+            if OPEN_BROWSER:
+                webbrowser.open(f'file://{output_path}')
         except Exception as web_err:
             print(f"⚠️  Не вдалось відкрити браузер (GitHub Actions не підтримує): {web_err}")
 
@@ -1442,7 +1498,11 @@ async def main_async():
     # Витягти дані
     print("2️⃣  Парсинг HTML...")
     data = extract_schedule_data(html_content)
-    if not data:
+    if not data or not data.get('data'):
+        notice = extract_dtek_notice(html_content)
+        if notice:
+            print(f"ℹ️  Графіка немає, ДТЕК повідомляє: {' '.join(notice)}")
+            return save_notice_pages(notice)
         print("\n⚠️  КРИТИЧНА ПОМИЛКА: Не вдалось розпарсити дані")
         print("   Можливі причини:")
         print("   - Структура сторінки DTEK змінилась")
@@ -1529,8 +1589,7 @@ async def main_async():
         html_all = generate_all_groups_html(data, update_time, dtek_update_time)
 
         if html_all:
-            all_groups_file = "dtek_schedule_all.html"
-            if save_and_open_html(html_all, all_groups_file):
+            if save_and_open_html(html_all, ALL_GROUPS_FILE):
                 print(f"✅ Сторінка з усіма групами збережена")
             else:
                 print(f"⚠️  Не вдалось зберегти сторінку з усіма групами")
@@ -1559,8 +1618,8 @@ async def main_async():
 def main():
     """Головна функція"""
     
-    result = asyncio.run(main_async())
-    
+    if not asyncio.run(main_async()):
+        sys.exit(1)
 
 if __name__ == "__main__":
     main()

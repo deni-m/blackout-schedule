@@ -39,15 +39,22 @@ jobs:
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
 
-          # Check if there are changes to commit
-          if [ -n "$(git status --porcelain)" ]; then
-            git add dtek_schedule.html dtek_schedule_all.html dtek_schedule_data.json
+          git add dtek_schedule.html dtek_schedule_all.html dtek_schedule_data.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
             git commit -m "Update DTEK schedule - $(date -u '+%Y-%m-%d %H:%M UTC')"
             git push
-          else
-            echo "No changes to commit"
-            exit 0
           fi
+
+      - name: Keep raw DTEK page for debugging
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dtek-raw-page
+          path: dtek_raw_page.html
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Deploy to GitHub Pages
         if: success()
